@@ -4,12 +4,12 @@ A chat-based interview-prep coach built on Cloudflare. It asks practice question
 
 ## Assignment components
 
-| Requirement             | Implementation                                                                                         |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ |
-| LLM                     | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)                               |
+| Requirement             | Implementation                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| LLM                     | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)                                                     |
 | Workflow / coordination | A `ChatAgent` Durable Object (Agents SDK) that runs a two-step turn (grade, then reply), calls tools and schedules reminders |
-| User input              | React chat UI connected to the agent over a WebSocket, served by the same Worker                       |
-| Memory / state          | Per-visitor SQLite database, with agent state synced live to the browser                               |
+| User input              | React chat UI connected to the agent over a WebSocket, served by the same Worker                                             |
+| Memory / state          | Per-visitor SQLite database, with agent state synced live to the browser                                                     |
 
 ## Run it locally
 
@@ -49,8 +49,8 @@ browser ── WebSocket ──> Worker ──> ChatAgent (one per browser)
 
 | File                                        | Contents                                               |
 | ------------------------------------------- | ------------------------------------------------------ |
-| `src/server.ts` | Agent, tools, memory and reminders |
-| `src/grade.ts` | The grading step |
+| `src/server.ts`                             | Agent, tools, memory and reminders                     |
+| `src/grade.ts`                              | The grading step                                       |
 | `src/app.tsx`                               | Chat UI                                                |
 | `src/progress-panel.tsx`, `src/progress.ts` | Progress panel and the types it shares with the server |
 | `wrangler.jsonc`                            | Workers AI and Durable Object bindings                 |
