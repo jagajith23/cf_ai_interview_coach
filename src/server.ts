@@ -12,6 +12,7 @@ import {
   wrapLanguageModel
 } from "ai";
 import { z } from "zod";
+import { gradeAnswer } from "./grade";
 import { isWeak, type Progress } from "./progress";
 
 export class ChatAgent extends AIChatAgent<Env, Progress> {
@@ -32,6 +33,8 @@ export class ChatAgent extends AIChatAgent<Env, Progress> {
       attempts INTEGER NOT NULL,
       correct INTEGER NOT NULL,
       last_seen INTEGER NOT NULL)`;
+    // Which messages were already scored, so a retry can't count twice.
+    this.sql`CREATE TABLE IF NOT EXISTS graded (message_id TEXT PRIMARY KEY)`;
     this.syncProgress();
 
     // Configure OAuth popup behavior for MCP servers that require authentication
@@ -64,7 +67,10 @@ export class ChatAgent extends AIChatAgent<Env, Progress> {
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const mcpTools = this.mcp.getAITools();
     const workersai = createWorkersAI({ binding: this.env.AI });
-    // MEMORY: read what we know about this user from the agent's own SQLite DB
+    // STEP 1: score the user's latest message, if it answered a question.
+    const gradeNote = await this.gradeLatestAnswer(workersai);
+
+    // STEP 2: reply. MEMORY: read what we know about this user from the agent's own SQLite DB
     // and put it in the system prompt, so the model "remembers" across sessions.
     const memory = this.describeMemory();
 
@@ -83,15 +89,15 @@ export class ChatAgent extends AIChatAgent<Env, Progress> {
 How to coach:
 - If you don't know the user's target role and level yet, ask, then call setProfile.
 - Ask ONE question at a time. Wait for the answer. Then give short, honest feedback (what was good, what was missing, a better answer sketch).
-- After feedback on each question, call recordAnswer with a short topic label (e.g. "system design", "SQL joins", "behavioral: conflict") and whether the answer was mostly correct.
+- Answers are scored and saved automatically. You never need to record them.
 - Prefer topics listed as weak in the memory below, but mix in new ones.
 - When the user wants a reminder to practice, use scheduleTask.
-- Call recordAnswer exactly once per answer, only in the turn where the user has just answered. Never call it for other messages.
 - Never mention tools or function names to the user.
 - Keep replies concise.
 
 What you remember about this user (from past sessions):
 ${memory}
+${gradeNote}
 
 ${getSchedulePrompt({ date: new Date() })}`,
       // Prune old tool calls and reasoning to save tokens on long conversations
@@ -138,32 +144,6 @@ ${getSchedulePrompt({ date: new Date() })}`,
                   next: `Ask the user for their ${missing.join(" and ")}.`
                 }
               : { saved };
-          }
-        }),
-
-        // Server-side tool: updates per-topic stats after each practice question.
-        recordAnswer: tool({
-          description:
-            "Record the result of one practice question so weak topics can be tracked.",
-          inputSchema: z.object({
-            topic: z.string().describe("Short topic label, lowercase"),
-            // Llama sometimes sends "false" as a string, so accept both.
-            correct: z
-              .union([z.boolean(), z.enum(["true", "false"])])
-              .describe("true if the answer was mostly correct")
-          }),
-          execute: async ({ topic, correct }) => {
-            const ok = correct === true || correct === "true";
-            const t = topic.trim().toLowerCase();
-            this
-              .sql`INSERT INTO topic_stats (topic, attempts, correct, last_seen)
-              VALUES (${t}, 1, ${ok ? 1 : 0}, ${Date.now()})
-              ON CONFLICT(topic) DO UPDATE SET
-                attempts = attempts + 1,
-                correct = correct + ${ok ? 1 : 0},
-                last_seen = ${Date.now()}`;
-            this.syncProgress();
-            return { recorded: t, correct: ok };
           }
         }),
 
@@ -259,6 +239,55 @@ ${getSchedulePrompt({ date: new Date() })}`,
         return "An error occurred.";
       }
     });
+  }
+
+  /**
+   * If the newest message answers the coach's question, score and save it.
+   * Returns a line for the system prompt so feedback matches the score.
+   */
+  async gradeLatestAnswer(
+    workersai: ReturnType<typeof createWorkersAI>
+  ): Promise<string> {
+    const [previous, latest] = this.messages.slice(-2);
+    // Tool continuations end with an assistant message: nothing new to score.
+    if (previous?.role !== "assistant" || latest?.role !== "user") return "";
+    const textOf = (m: typeof latest) =>
+      m.parts
+        .map((p) => (p.type === "text" ? p.text : ""))
+        .join(" ")
+        .trim();
+    const question = textOf(previous);
+    const reply = textOf(latest);
+    if (!question || !reply) return "";
+    const seen = this.sql`SELECT 1 FROM graded WHERE message_id = ${latest.id}`;
+    if (seen.length > 0) return "";
+
+    try {
+      const grade = await gradeAnswer(
+        workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        question,
+        reply,
+        this.readProgress().topics.map((t) => t.topic)
+      );
+      const topic = grade.topic.trim().toLowerCase();
+      if (!grade.isAnswer || !topic) return "";
+      const correct = grade.correct ? 1 : 0;
+      this.sql`INSERT INTO graded (message_id) VALUES (${latest.id})`;
+      this.sql`INSERT INTO topic_stats (topic, attempts, correct, last_seen)
+        VALUES (${topic}, 1, ${correct}, ${Date.now()})
+        ON CONFLICT(topic) DO UPDATE SET
+          attempts = attempts + 1,
+          correct = correct + ${correct},
+          last_seen = ${Date.now()}`;
+      this.syncProgress();
+      return `\nThe user's latest message was scored as ${
+        grade.correct ? "correct" : "not correct"
+      } (topic: ${topic}). Make your feedback consistent with that.`;
+    } catch (error) {
+      // A failed score must not break the chat.
+      console.error("Grading failed:", error);
+      return "";
+    }
   }
 
   /** Read the profile and topic stats from the DB, weakest topics first. */

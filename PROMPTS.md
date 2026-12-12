@@ -94,3 +94,19 @@ Result: the browser sends UTC time plus its offset, and reminder dates are store
 > write prompts.md and also create a repo and push the changes to my github account
 
 Result: this file, the README and the repository.
+
+**14.**
+
+> yes lets fix the score recording before the push
+
+Result: grading became a separate step (`src/grade.ts`) whose result the code saves, tested against the real model.
+
+**15.**
+
+> https://github.com/jagajith23/cf_ai_interview_coach.git - repo created
+
+**16.**
+
+> It seems there were few code issues, I have fixed it now
+
+Result: a duplicated line from an automated edit had broken the build, and I had fixed it. The startup progress sync lost in the same edit was restored, then everything was tested again and pushed.
